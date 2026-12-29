@@ -23,6 +23,9 @@ const STORAGE_DIR = process.env.STORAGE_DIR
 const UPLOAD_DIR = path.join(STORAGE_DIR, 'uploads');
 const DATA_DIR = path.join(STORAGE_DIR, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'library.json');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, 'session-secret');
+const COOKIE_NAME = 'img_to_ascii_uid';
+const COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB per file
@@ -74,6 +77,93 @@ const FORMATS = {
 
 await fs.mkdir(UPLOAD_DIR, { recursive: true });
 await fs.mkdir(DATA_DIR, { recursive: true });
+
+// Keep anonymous browser identities stable across restarts. Prefer an explicit
+// SESSION_SECRET on hosted deployments; otherwise persist a generated secret.
+async function loadSessionSecret() {
+  try {
+    const stored = (await fs.readFile(SESSION_SECRET_FILE, 'utf8')).trim();
+    if (stored) return stored;
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.error('Could not read session secret:', error.message);
+    }
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    await fs.writeFile(SESSION_SECRET_FILE, generated, { mode: 0o600, flag: 'wx' });
+    return generated;
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      const stored = (await fs.readFile(SESSION_SECRET_FILE, 'utf8')).trim();
+      if (stored) return stored;
+    }
+    console.error('Could not save session secret:', error.message);
+    return generated;
+  }
+}
+
+const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || (await loadSessionSecret());
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function signUserId(userId) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(userId).digest('base64url');
+}
+
+function verifyUserId(value) {
+  const dot = value.lastIndexOf('.');
+  if (dot <= 0 || dot === value.length - 1) return null;
+  const userId = value.slice(0, dot);
+  if (!UUID_RE.test(userId)) return null;
+  const provided = Buffer.from(value.slice(dot + 1));
+  const expected = Buffer.from(signUserId(userId));
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+    return null;
+  }
+  return userId;
+}
+
+function readCookie(req, name) {
+  const header = req.headers.cookie;
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
+}
+
+function assignSession(req, res, next) {
+  const cookieValue = readCookie(req, COOKIE_NAME);
+  const existing = cookieValue ? verifyUserId(cookieValue) : null;
+  if (existing) {
+    req.userId = existing;
+    return next();
+  }
+
+  const userId = crypto.randomUUID();
+  const value = `${userId}.${signUserId(userId)}`;
+  const secure = req.secure || req.get('x-forwarded-proto') === 'https';
+  const attributes = [
+    `${COOKIE_NAME}=${value}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${COOKIE_MAX_AGE}`,
+  ];
+  if (secure) attributes.push('Secure');
+  res.append('Set-Cookie', attributes.join('; '));
+  req.userId = userId;
+  next();
+}
 
 /** @type {Array<object>} */
 const images = [];
@@ -153,7 +243,7 @@ async function removeStoredFiles(image) {
   }
 }
 
-async function processUpload(file) {
+async function processUpload(file, ownerId) {
   const tmpPath = file.path;
   const originalName = decodeFileName(path.basename(file.originalname));
   const discard = () => fs.rm(tmpPath, { force: true }).catch(() => {});
@@ -227,6 +317,7 @@ async function processUpload(file) {
   return {
     image: {
       id,
+      ownerId,
       name: originalName,
       format: actual.format,
       ext: actual.ext,
@@ -242,20 +333,68 @@ async function processUpload(file) {
   };
 }
 
+app.use(assignSession);
 app.use(express.static(PUBLIC_DIR));
-app.use(
-  '/uploads',
-  express.static(UPLOAD_DIR, {
-    index: false,
-    dotfiles: 'deny',
-    setHeaders: (res) => {
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-    },
-  }),
-);
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+function publicImage(image) {
+  return {
+    id: image.id,
+    ownerId: image.ownerId,
+    name: image.name,
+    format: image.format,
+    ext: image.ext,
+    mime: image.mime,
+    size: image.size,
+    width: image.width,
+    height: image.height,
+    ascii: image.ascii,
+    uploadedAt: image.uploadedAt,
+    url: `/api/images/${encodeURIComponent(image.id)}/original`,
+    previewUrl: `/api/images/${encodeURIComponent(image.id)}/preview`,
+  };
+}
 
 app.get('/api/images', (req, res) => {
-  res.json({ images });
+  const owned = images.filter((image) => image.ownerId === req.userId);
+  res.json({ viewerId: req.userId, images: owned.map(publicImage) });
+});
+
+app.get('/api/images/:id/:variant', async (req, res) => {
+  const { id, variant } = req.params;
+  if (variant !== 'original' && variant !== 'preview') {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  const image = images.find(
+    (entry) => entry.id === id && entry.ownerId === req.userId,
+  );
+  if (!image) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  const storedPath = variant === 'preview' ? image.previewUrl : image.url;
+  if (typeof storedPath !== 'string' || !storedPath.startsWith('/uploads/')) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+  const filePath = path.join(UPLOAD_DIR, path.basename(storedPath));
+  try {
+    await fs.access(filePath);
+  } catch {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (variant === 'preview' && storedPath !== image.url) {
+    res.type('image/png');
+  } else {
+    res.type(image.mime);
+  }
+  res.sendFile(filePath);
 });
 
 app.post('/api/upload', upload.array('images', MAX_FILES), async (req, res) => {
@@ -269,7 +408,7 @@ app.post('/api/upload', upload.array('images', MAX_FILES), async (req, res) => {
 
   for (const file of files) {
     try {
-      const result = await processUpload(file);
+      const result = await processUpload(file, req.userId);
       if (result.error) {
         errors.push(result.error);
       } else {
@@ -294,11 +433,17 @@ app.post('/api/upload', upload.array('images', MAX_FILES), async (req, res) => {
     });
   }
 
-  res.status(201).json({ images: created, errors });
+  res.status(201).json({
+    viewerId: req.userId,
+    images: created.map(publicImage),
+    errors,
+  });
 });
 
 app.delete('/api/images/:id', async (req, res) => {
-  const index = images.findIndex((image) => image.id === req.params.id);
+  const index = images.findIndex(
+    (image) => image.id === req.params.id && image.ownerId === req.userId,
+  );
   if (index === -1) {
     return res.status(404).json({ error: 'Image not found.' });
   }
@@ -339,4 +484,7 @@ app.listen(port, () => {
   console.log(`Image upload app listening on http://localhost:${port}`);
   console.log(`Storage: ${UPLOAD_DIR}`);
   console.log(`Library: ${DATA_FILE}, STORAGE_DIR: ${process.env.STORAGE_DIR}`);
+  console.log(
+    `Session secret: ${process.env.SESSION_SECRET ? 'SESSION_SECRET env' : SESSION_SECRET_FILE}`,
+  );
 });

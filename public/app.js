@@ -105,6 +105,7 @@ async function storeImageLocally(image, previewBlob) {
   try {
     await saveLocalImage({
       id: image.id,
+      ownerId: image.ownerId,
       name: image.name,
       format: image.format,
       ext: image.ext,
@@ -367,20 +368,27 @@ async function uploadFiles(fileList) {
 
 async function loadGallery() {
   let serverImages = [];
+  let viewerId = null;
   let serverFailed = false;
   try {
     const response = await fetch('/api/images');
     if (!response.ok) throw new Error('Request failed');
     const body = await response.json();
+    viewerId = typeof body.viewerId === 'string' ? body.viewerId : null;
     serverImages = Array.isArray(body.images) ? body.images : [];
   } catch {
     serverFailed = true;
   }
 
   const localRecords = await getLocalImages();
+  const ownRecords = viewerId
+    ? localRecords.filter(
+        (record) => record && record.id && record.imageBlob && record.ownerId === viewerId,
+      )
+    : [];
   const localById = new Map();
-  for (const record of localRecords) {
-    if (record && record.id && record.imageBlob) localById.set(record.id, record);
+  for (const record of ownRecords) {
+    localById.set(record.id, record);
   }
 
   const merged = [];
@@ -397,8 +405,8 @@ async function loadGallery() {
     }
   }
 
-  for (const record of localRecords) {
-    if (!record || !record.id || !record.imageBlob || seen.has(record.id)) continue;
+  for (const record of ownRecords) {
+    if (seen.has(record.id)) continue;
     seen.add(record.id);
     const localUrl = URL.createObjectURL(record.imageBlob);
     merged.push({ ...record, previewUrl: localUrl, url: localUrl });
