@@ -175,6 +175,85 @@ async function downloadAsciiPng(image) {
   }
 }
 
+function ansi256Color(index) {
+  const base = [
+    [0, 0, 0], [205, 0, 0], [0, 205, 0], [205, 205, 0],
+    [0, 0, 238], [205, 0, 205], [0, 205, 205], [229, 229, 229],
+    [127, 127, 127], [255, 0, 0], [0, 255, 0], [255, 255, 0],
+    [92, 92, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255],
+  ];
+  const value = Math.max(0, Math.min(255, Math.trunc(index)));
+  if (value < 16) {
+    const [r, g, b] = base[value];
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  if (value < 232) {
+    const n = value - 16;
+    const r = Math.floor(n / 36) * 51;
+    const g = Math.floor((n % 36) / 6) * 51;
+    const b = (n % 6) * 51;
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  const gray = (value - 232) * 10 + 8;
+  return `rgb(${gray}, ${gray}, ${gray})`;
+}
+
+function applyAnsiSgr(state, paramsText) {
+  const params = paramsText === '' ? [0] : paramsText.split(';').map((part) => Number(part));
+  for (let i = 0; i < params.length; i += 1) {
+    const code = Number.isFinite(params[i]) ? params[i] : 0;
+    if (code === 0 || code === 39) {
+      state.color = '';
+    } else if (code >= 30 && code <= 37) {
+      state.color = ansi256Color(code - 30);
+    } else if (code >= 90 && code <= 97) {
+      state.color = ansi256Color(code - 90 + 8);
+    } else if (code === 38) {
+      const mode = params[i + 1];
+      if (mode === 2 && i + 4 < params.length) {
+        const channels = params.slice(i + 2, i + 5).map((v) => Math.max(0, Math.min(255, Math.trunc(v || 0))));
+        state.color = `rgb(${channels[0]}, ${channels[1]}, ${channels[2]})`;
+        i += 4;
+      } else if (mode === 5 && i + 2 < params.length) {
+        state.color = ansi256Color(params[i + 2]);
+        i += 2;
+      } else {
+        break;
+      }
+    }
+  }
+}
+
+// Render converter output as DOM text, converting ANSI SGR color sequences
+// into inline styles instead of showing the escape codes as visible text.
+function renderAscii(el, text) {
+  const fragment = document.createDocumentFragment();
+  const escape = /\x1b\[([0-9;]*)([A-Za-z])/g;
+  const state = { color: '' };
+  let lastIndex = 0;
+  let match;
+
+  const appendText = (value) => {
+    if (!value) return;
+    if (!state.color) {
+      fragment.appendChild(document.createTextNode(value));
+      return;
+    }
+    const span = document.createElement('span');
+    span.style.color = state.color;
+    span.textContent = value;
+    fragment.appendChild(span);
+  };
+
+  while ((match = escape.exec(text))) {
+    appendText(text.slice(lastIndex, match.index));
+    if (match[2] === 'm') applyAnsiSgr(state, match[1]);
+    lastIndex = escape.lastIndex;
+  }
+  appendText(text.slice(lastIndex));
+  el.replaceChildren(fragment);
+}
+
 function createCard(image) {
   const card = cardTemplate.content.firstElementChild.cloneNode(true);
   card.dataset.id = image.id;
@@ -188,7 +267,7 @@ function createCard(image) {
 
   const updateAscii = () => {
     if (typeof image.ascii === 'string' && image.ascii.length > 0) {
-      asciiEl.textContent = image.ascii;
+      renderAscii(asciiEl, image.ascii);
       asciiEl.hidden = false;
       asciiErrorEl.hidden = true;
       downloadBtn.hidden = false;

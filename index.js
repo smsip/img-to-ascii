@@ -59,7 +59,14 @@ function optionFlags(options) {
   return options.filter((name) => Object.hasOwn(ASCII_OPTIONS, name)).map((name) => ASCII_OPTIONS[name]);
 }
 
-const CONVERTER_ENV = { ...process.env, TERM: 'xterm-256color' };
+// Grayscale output uses ANSI truecolor sequences, so opt into color support
+// and ignore NO_COLOR from the parent environment.
+const CONVERTER_ENV = {
+  ...process.env,
+  TERM: 'xterm-256color',
+  COLORTERM: 'truecolor',
+};
+delete CONVERTER_ENV.NO_COLOR;
 
 function runConverter(args) {
   return execFileAsync('./ascii-image-converter', args, {
