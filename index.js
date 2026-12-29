@@ -34,8 +34,27 @@ const MAX_FILES = 1; // one image at a time
 const execFileAsync = promisify(execFile);
 const EXEC_DIR = path.join(__dirname, 'exec');
 const ASCII_WIDTH = Number(process.env.ASCII_WIDTH) || 80;
+const ASCII_OPTIONS = {
+  braille: '-b',
+  grayscale: '-g',
+  negative: '-n',
+  complex: '-c',
+};
 
-async function generateAscii(filePath, format) {
+function parseAsciiOptions(body) {
+  const value = body && typeof body === 'object' ? body : {};
+  return Object.keys(ASCII_OPTIONS).filter((name) => {
+    const raw = value[name];
+    return raw === true || raw === '1' || raw === 'true' || raw === 'on';
+  });
+}
+
+function optionFlags(options) {
+  if (!Array.isArray(options)) return [];
+  return options.filter((name) => Object.hasOwn(ASCII_OPTIONS, name)).map((name) => ASCII_OPTIONS[name]);
+}
+
+async function generateAscii(filePath, format, options = []) {
   let inputPath = filePath;
   let tempPng = null;
 
@@ -49,12 +68,14 @@ async function generateAscii(filePath, format) {
   try {
     const { stdout } = await execFileAsync(
       './ascii-image-converter',
-      ['-W', String(ASCII_WIDTH), inputPath],
+      [...optionFlags(options), '-W', String(ASCII_WIDTH), inputPath],
       {
         cwd: EXEC_DIR,
         timeout: 20000,
         killSignal: 'SIGKILL',
         maxBuffer: 10 * 1024 * 1024,
+        // Grayscale conversion fails when the converter sees a dumb terminal.
+        env: { ...process.env, TERM: 'xterm-256color' },
       },
     );
     return stdout.replace(/\s+$/, '');
@@ -189,7 +210,7 @@ async function loadLibrary() {
       if (typeof image.ascii === 'string' && image.ascii.length > 0) continue;
       try {
         const filePath = path.join(UPLOAD_DIR, path.basename(image.url));
-        image.ascii = await generateAscii(filePath, image.format);
+        image.ascii = await generateAscii(filePath, image.format, image.options);
         changed = true;
       } catch (error) {
         console.error(`ASCII conversion failed for ${image.name}:`, error.message);
@@ -243,7 +264,7 @@ async function removeStoredFiles(image) {
   }
 }
 
-async function processUpload(file, ownerId) {
+async function processUpload(file, ownerId, options = []) {
   const tmpPath = file.path;
   const originalName = decodeFileName(path.basename(file.originalname));
   const discard = () => fs.rm(tmpPath, { force: true }).catch(() => {});
@@ -309,7 +330,7 @@ async function processUpload(file, ownerId) {
 
   let ascii = null;
   try {
-    ascii = await generateAscii(finalPath, actual.format);
+    ascii = await generateAscii(finalPath, actual.format, options);
   } catch (error) {
     console.error(`ASCII conversion failed for ${storedName}:`, error.message);
   }
@@ -328,6 +349,7 @@ async function processUpload(file, ownerId) {
       url,
       previewUrl,
       ascii,
+      options: [...options],
       uploadedAt: new Date().toISOString(),
     },
   };
@@ -352,6 +374,7 @@ function publicImage(image) {
     width: image.width,
     height: image.height,
     ascii: image.ascii,
+    options: Array.isArray(image.options) ? image.options : [],
     uploadedAt: image.uploadedAt,
     url: `/api/images/${encodeURIComponent(image.id)}/original`,
     previewUrl: `/api/images/${encodeURIComponent(image.id)}/preview`,
@@ -403,12 +426,13 @@ app.post('/api/upload', upload.array('images', MAX_FILES), async (req, res) => {
     return res.status(400).json({ error: 'No files were selected.' });
   }
 
+  const options = parseAsciiOptions(req.body);
   const created = [];
   const errors = [];
 
   for (const file of files) {
     try {
-      const result = await processUpload(file, req.userId);
+      const result = await processUpload(file, req.userId, options);
       if (result.error) {
         errors.push(result.error);
       } else {

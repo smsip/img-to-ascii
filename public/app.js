@@ -9,6 +9,7 @@ const gallery = document.getElementById('gallery');
 const emptyEl = document.getElementById('empty');
 const countEl = document.getElementById('count');
 const cardTemplate = document.getElementById('card-template');
+const optionInputs = document.querySelectorAll('.ascii-option input');
 
 let uploading = false;
 let imageCount = 0;
@@ -114,6 +115,7 @@ async function storeImageLocally(image, previewBlob) {
       width: image.width,
       height: image.height,
       ascii: image.ascii,
+      options: Array.isArray(image.options) ? image.options : [],
       uploadedAt: image.uploadedAt,
       imageBlob: previewBlob,
     });
@@ -260,6 +262,12 @@ async function deleteImage(image, card) {
   }
 }
 
+function selectedAsciiOptions() {
+  return Array.from(optionInputs)
+    .filter((input) => input.checked)
+    .map((input) => input.name);
+}
+
 function extensionOf(name) {
   const dot = name.lastIndexOf('.');
   return dot === -1 ? '' : name.slice(dot + 1).toLowerCase();
@@ -302,7 +310,11 @@ async function uploadFiles(fileList) {
     return;
   }
 
+  const asciiOptions = selectedAsciiOptions();
   const formData = new FormData();
+  for (const option of asciiOptions) {
+    formData.append(option, '1');
+  }
   for (const file of accepted) {
     formData.append('images', file);
   }

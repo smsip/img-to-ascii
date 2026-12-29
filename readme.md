@@ -19,6 +19,7 @@ Open http://localhost:3000 and drag & drop or browse an image to upload and prev
 - Files are validated by extension and actual content (mismatched or corrupted files are rejected).
 - TIFF/TIF files get an automatic PNG preview because browsers cannot render TIFF natively.
 - Each upload runs through `exec/ascii-image-converter` (`-W 80`) and shows the original on the left, ASCII result on the right.
+- Optional Braille (`-b`), grayscale (`-g`), negative (`-n`), and complex (`-c`) checkboxes add those flags to the conversion.
 - GIF input is converted to a PNG frame first because the converter hangs on GIF files.
 - Uploaded files are stored in `uploads/`; gallery metadata is stored in `data/library.json`.
 - Each browser gets an anonymous signed cookie. Images are visible only to the browser that uploaded them; list, media, and delete requests are ownership-checked on the server.
