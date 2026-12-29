@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Image Upload &amp; Preview</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <h1>Image Upload</h1>
+        <p class="subtitle">Upload images and preview them right in your browser.</p>
+        <ul class="formats" aria-label="Supported formats">
+          <li>JPEG / JPG</li>
+          <li>PNG</li>
+          <li>BMP</li>
+          <li>WEBP</li>
+          <li>TIFF / TIF</li>
+          <li>GIF</li>
+        </ul>
+      </header>
+
+      <section class="uploader" aria-label="Upload images">
+        <div
+          id="dropzone"
+          class="dropzone"
+          role="button"
+          tabindex="0"
+          aria-label="Choose or drop an image to upload"
+        >
+          <svg class="drop-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 16.5v1.75A2.75 2.75 0 0 0 6.75 21h10.5A2.75 2.75 0 0 0 20 18.25V16.5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <p class="drop-title">Drag &amp; drop an image here</p>
+          <p class="drop-hint">or <span class="browse">browse a file</span></p>
+          <p class="drop-meta">One image at a time &middot; 20 MB max</p>
+          <input
+            id="file-input"
+            class="visually-hidden"
+            type="file"
+            tabindex="-1"
+            accept=".jpg,.jpeg,.png,.bmp,.webp,.tif,.tiff,.gif,image/jpeg,image/png,image/bmp,image/webp,image/tiff,image/gif"
+          />
+        </div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </section>
+
+      <section class="gallery-section" aria-labelledby="gallery-title">
+        <div class="gallery-head">
+          <h2 id="gallery-title">Uploaded images</h2>
+          <span id="count" class="count" aria-label="Number of uploaded images">0</span>
+        </div>
+        <p id="empty" class="empty">No images uploaded yet. Drop a file above to get started.</p>
+        <div id="gallery" class="gallery"></div>
+      </section>
+    </main>
+
+    <template id="card-template">
+      <article class="card">
+        <div class="compare">
+          <div class="pane pane-original">
+            <span class="pane-label">Original</span>
+            <div class="thumb-wrap">
+              <img class="thumb" alt="" loading="lazy" />
+              <span class="broken" hidden>Preview unavailable</span>
+            </div>
+          </div>
+          <div class="pane pane-ascii">
+            <span class="pane-label">ASCII result</span>
+            <button class="download-png" type="button" title="Download ASCII result as PNG">
+              Download PNG
+            </button>
+            <pre class="ascii"></pre>
+            <span class="ascii-error" hidden>ASCII preview unavailable</span>
+          </div>
+        </div>
+        <button class="remove" type="button" aria-label="Remove image" title="Remove image">
+          &times;
+        </button>
+      </article>
+    </template>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
