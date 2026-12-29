@@ -49,6 +49,11 @@ function parseAsciiOptions(body) {
   });
 }
 
+function normalizeOptions(options) {
+  if (!Array.isArray(options)) return null;
+  return Object.keys(ASCII_OPTIONS).filter((name) => options.includes(name));
+}
+
 function optionFlags(options) {
   if (!Array.isArray(options)) return [];
   return options.filter((name) => Object.hasOwn(ASCII_OPTIONS, name)).map((name) => ASCII_OPTIONS[name]);
@@ -420,6 +425,44 @@ app.get('/api/images/:id/:variant', async (req, res) => {
   res.sendFile(filePath);
 });
 
+app.patch('/api/images/:id', express.json({ limit: '16kb' }), async (req, res) => {
+  const options = normalizeOptions(req.body?.options);
+  if (!options) {
+    return res.status(400).json({ error: 'Invalid ASCII options.' });
+  }
+
+  const image = images.find(
+    (entry) => entry.id === req.params.id && entry.ownerId === req.userId,
+  );
+  if (!image) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  const storedPath = image.url;
+  if (typeof storedPath !== 'string' || !storedPath.startsWith('/uploads/')) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+  const filePath = path.join(UPLOAD_DIR, path.basename(storedPath));
+  try {
+    await fs.access(filePath);
+  } catch {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  let ascii;
+  try {
+    ascii = await generateAscii(filePath, image.format, options);
+  } catch (error) {
+    console.error(`ASCII conversion failed for ${image.name}:`, error.message);
+    return res.status(500).json({ error: 'Could not update ASCII preview.' });
+  }
+
+  image.ascii = ascii;
+  image.options = options;
+  await saveLibrary();
+  res.json({ image: publicImage(image) });
+});
+
 app.post('/api/upload', upload.array('images', MAX_FILES), async (req, res) => {
   const files = req.files ?? [];
   if (files.length === 0) {
@@ -486,6 +529,10 @@ app.use((error, req, res, next) => {
     for (const file of req.files) {
       fs.rm(file.path, { force: true }).catch(() => {});
     }
+  }
+
+  if (error?.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON body.' });
   }
 
   if (error instanceof multer.MulterError) {

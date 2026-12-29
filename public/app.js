@@ -10,9 +10,15 @@ const emptyEl = document.getElementById('empty');
 const countEl = document.getElementById('count');
 const cardTemplate = document.getElementById('card-template');
 const optionInputs = document.querySelectorAll('.ascii-option input');
+const imagesById = new Map();
+const cardsById = new Map();
+const cardUpdaters = new Map();
 
 let uploading = false;
 let imageCount = 0;
+let renderLoopRunning = false;
+let renderPending = false;
+let lastRenderedOptionsKey = selectedAsciiOptions().join(',');
 
 function setStatus(message, type = 'info') {
   statusEl.textContent = message;
@@ -124,6 +130,20 @@ async function storeImageLocally(image, previewBlob) {
   }
 }
 
+async function updateLocalImageAscii(image) {
+  try {
+    const record = await localRequest('readonly', (store) => store.get(image.id));
+    if (!record) return;
+    await saveLocalImage({
+      ...record,
+      ascii: image.ascii,
+      options: Array.isArray(image.options) ? image.options : [],
+    });
+  } catch {
+    // Local cache is best-effort; server storage still works.
+  }
+}
+
 function downloadAsciiPng(image) {
   if (typeof image.ascii !== 'string' || image.ascii.length === 0) return;
 
@@ -199,14 +219,20 @@ function createCard(image) {
   const downloadBtn = card.querySelector('.download-png');
   const remove = card.querySelector('.remove');
 
-  if (typeof image.ascii === 'string' && image.ascii.length > 0) {
-    asciiEl.textContent = image.ascii;
-    downloadBtn.addEventListener('click', () => downloadAsciiPng(image));
-  } else {
-    asciiEl.hidden = true;
-    asciiErrorEl.hidden = false;
-    downloadBtn.hidden = true;
-  }
+  const updateAscii = () => {
+    if (typeof image.ascii === 'string' && image.ascii.length > 0) {
+      asciiEl.textContent = image.ascii;
+      asciiEl.hidden = false;
+      asciiErrorEl.hidden = true;
+      downloadBtn.hidden = false;
+    } else {
+      asciiEl.hidden = true;
+      asciiErrorEl.hidden = false;
+      downloadBtn.hidden = true;
+    }
+  };
+  updateAscii();
+  downloadBtn.addEventListener('click', () => downloadAsciiPng(image));
 
   thumb.src = image.previewUrl || image.url;
   thumb.alt = `${image.format} image: ${image.name}`;
@@ -221,12 +247,15 @@ function createCard(image) {
   remove.setAttribute('aria-label', `Remove ${image.name}`);
   remove.addEventListener('click', () => deleteImage(image, card));
 
-  return card;
+  return { card, updateAscii };
 }
 
 function addImages(newImages, { prepend = true } = {}) {
   for (const image of newImages) {
-    const card = createCard(image);
+    const { card, updateAscii } = createCard(image);
+    imagesById.set(image.id, image);
+    cardsById.set(image.id, card);
+    cardUpdaters.set(image.id, updateAscii);
     if (prepend) {
       gallery.prepend(card);
     } else {
@@ -253,6 +282,9 @@ async function deleteImage(image, card) {
       throw new Error(message);
     }
     await deleteLocalImage(image.id);
+    imagesById.delete(image.id);
+    cardsById.delete(image.id);
+    cardUpdaters.delete(image.id);
     card.remove();
     updateCount(-1);
     setStatus(`Removed "${image.name}".`, 'info');
@@ -266,6 +298,78 @@ function selectedAsciiOptions() {
   return Array.from(optionInputs)
     .filter((input) => input.checked)
     .map((input) => input.name);
+}
+
+async function renderAsciiForGallery() {
+  renderPending = true;
+  if (renderLoopRunning) return;
+  renderLoopRunning = true;
+  try {
+    while (renderPending) {
+      renderPending = false;
+      const options = selectedAsciiOptions();
+      const key = options.join(',');
+      if (key === lastRenderedOptionsKey) continue;
+
+      const entries = Array.from(cardsById.keys())
+        .map((id) => ({
+          id,
+          image: imagesById.get(id),
+          update: cardUpdaters.get(id),
+        }))
+        .filter((entry) => entry.image && entry.update);
+      if (entries.length === 0) {
+        lastRenderedOptionsKey = key;
+        continue;
+      }
+
+      lastRenderedOptionsKey = null;
+      let interrupted = false;
+      let failed = false;
+      setStatus('Updating ASCII preview…', 'info');
+
+      for (const entry of entries) {
+        if (renderPending) {
+          interrupted = true;
+          break;
+        }
+        try {
+          const response = await fetch(`/api/images/${encodeURIComponent(entry.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ options }),
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (!response.ok || !body?.image) {
+            failed = true;
+            continue;
+          }
+          if (!imagesById.has(entry.id)) continue;
+          Object.assign(entry.image, body.image);
+          entry.update();
+          void updateLocalImageAscii(entry.image);
+        } catch {
+          failed = true;
+        }
+      }
+
+      if (interrupted) continue;
+      lastRenderedOptionsKey = key;
+      if (failed) {
+        setStatus('Could not update some ASCII previews.', 'error');
+      } else {
+        setStatus('Updated ASCII preview.', 'success');
+      }
+    }
+  } finally {
+    renderLoopRunning = false;
+    if (renderPending) void renderAsciiForGallery();
+  }
 }
 
 function extensionOf(name) {
@@ -427,6 +531,9 @@ async function loadGallery() {
   merged.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
 
   gallery.textContent = '';
+  imagesById.clear();
+  cardsById.clear();
+  cardUpdaters.clear();
   imageCount = 0;
   addImages(merged, { prepend: false });
 
@@ -454,6 +561,12 @@ fileInput.addEventListener('change', () => {
   }
   fileInput.value = '';
 });
+
+for (const input of optionInputs) {
+  input.addEventListener('change', () => {
+    void renderAsciiForGallery();
+  });
+}
 
 let dragDepth = 0;
 dropzone.addEventListener('dragenter', (event) => {
