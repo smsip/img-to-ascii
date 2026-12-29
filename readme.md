@@ -21,4 +21,5 @@ Open http://localhost:3000 and drag & drop or browse an image to upload and prev
 - Each upload runs through `exec/ascii-image-converter` (`-W 80`) and shows the original on the left, ASCII result on the right.
 - GIF input is converted to a PNG frame first because the converter hangs on GIF files.
 - Uploaded files are stored in `uploads/`; gallery metadata is stored in `data/library.json`.
-- On hosted deployments set `STORAGE_DIR` to a persistent disk mount so uploads survive restarts, e.g. `STORAGE_DIR=/var/data pnpm start`.
+- Each browser also keeps a local copy of its own uploads in IndexedDB, so the uploader still sees their images after a server restart or storage reset.
+- On hosted deployments set `STORAGE_DIR` to a persistent disk mount so uploads survive restarts for every visitor, e.g. `STORAGE_DIR=/var/data pnpm start`.

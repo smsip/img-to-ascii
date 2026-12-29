@@ -24,6 +24,103 @@ function updateCount(delta) {
   emptyEl.hidden = imageCount > 0;
 }
 
+// Keep a browser-local copy of each user's uploads so their images stay
+// visible even if the server restarts or loses its writable storage.
+const LOCAL_DB_NAME = 'img-to-ascii';
+const LOCAL_DB_VERSION = 1;
+const LOCAL_STORE = 'images';
+let localDbPromise = null;
+
+function openLocalDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  if (!localDbPromise) {
+    localDbPromise = new Promise((resolve) => {
+      try {
+        const request = indexedDB.open(LOCAL_DB_NAME, LOCAL_DB_VERSION);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(LOCAL_STORE)) {
+            db.createObjectStore(LOCAL_STORE, { keyPath: 'id' });
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return localDbPromise;
+}
+
+async function localRequest(mode, action) {
+  const db = await openLocalDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(LOCAL_STORE, mode);
+      const request = action(tx.objectStore(LOCAL_STORE));
+      let result = null;
+      request.onsuccess = () => {
+        result = request.result;
+      };
+      request.onerror = () => {
+        result = null;
+      };
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function saveLocalImage(record) {
+  return localRequest('readwrite', (store) => store.put(record));
+}
+
+function deleteLocalImage(id) {
+  return localRequest('readwrite', (store) => store.delete(id));
+}
+
+async function getLocalImages() {
+  const result = await localRequest('readonly', (store) => store.getAll());
+  return Array.isArray(result) ? result : [];
+}
+
+async function getPreviewBlob(image, file) {
+  if (image.format === 'TIFF' && image.previewUrl && image.previewUrl !== image.url) {
+    try {
+      const response = await fetch(image.previewUrl);
+      if (response.ok) return await response.blob();
+    } catch {
+      // Fall back to the original file below.
+    }
+  }
+  return file;
+}
+
+async function storeImageLocally(image, previewBlob) {
+  try {
+    await saveLocalImage({
+      id: image.id,
+      name: image.name,
+      format: image.format,
+      ext: image.ext,
+      mime: image.mime,
+      size: image.size,
+      width: image.width,
+      height: image.height,
+      ascii: image.ascii,
+      uploadedAt: image.uploadedAt,
+      imageBlob: previewBlob,
+    });
+  } catch {
+    // Local cache is best-effort; server storage still works.
+  }
+}
+
 function downloadAsciiPng(image) {
   if (typeof image.ascii !== 'string' || image.ascii.length === 0) return;
 
@@ -152,6 +249,7 @@ async function deleteImage(image, card) {
       }
       throw new Error(message);
     }
+    await deleteLocalImage(image.id);
     card.remove();
     updateCount(-1);
     setStatus(`Removed "${image.name}".`, 'info');
@@ -238,9 +336,12 @@ async function uploadFiles(fileList) {
     }
 
     const uploaded = body.images ?? [];
-    addImages(uploaded);
     if (uploaded.length > 0) {
+      const previewBlob = await getPreviewBlob(uploaded[0], accepted[0]);
+      const localUrl = URL.createObjectURL(previewBlob);
+      addImages(uploaded.map((image, index) => (index === 0 ? { ...image, previewUrl: localUrl } : image)));
       gallery.firstElementChild?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      void storeImageLocally(uploaded[0], previewBlob);
     }
 
     const allErrors = [...errors, ...(body.errors ?? [])];
@@ -265,15 +366,51 @@ async function uploadFiles(fileList) {
 }
 
 async function loadGallery() {
+  let serverImages = [];
+  let serverFailed = false;
   try {
     const response = await fetch('/api/images');
     if (!response.ok) throw new Error('Request failed');
     const body = await response.json();
-    const images = Array.isArray(body.images) ? body.images : [];
-    gallery.textContent = '';
-    imageCount = 0;
-    addImages(images, { prepend: false });
+    serverImages = Array.isArray(body.images) ? body.images : [];
   } catch {
+    serverFailed = true;
+  }
+
+  const localRecords = await getLocalImages();
+  const localById = new Map();
+  for (const record of localRecords) {
+    if (record && record.id && record.imageBlob) localById.set(record.id, record);
+  }
+
+  const merged = [];
+  const seen = new Set();
+
+  for (const image of serverImages) {
+    seen.add(image.id);
+    const local = localById.get(image.id);
+    if (local) {
+      const localUrl = URL.createObjectURL(local.imageBlob);
+      merged.push({ ...image, previewUrl: localUrl, url: image.url || localUrl });
+    } else {
+      merged.push(image);
+    }
+  }
+
+  for (const record of localRecords) {
+    if (!record || !record.id || !record.imageBlob || seen.has(record.id)) continue;
+    seen.add(record.id);
+    const localUrl = URL.createObjectURL(record.imageBlob);
+    merged.push({ ...record, previewUrl: localUrl, url: localUrl });
+  }
+
+  merged.sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
+
+  gallery.textContent = '';
+  imageCount = 0;
+  addImages(merged, { prepend: false });
+
+  if (serverFailed && merged.length === 0) {
     setStatus('Could not load previously uploaded images.', 'error');
   }
 }
