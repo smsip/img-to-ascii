@@ -144,68 +144,35 @@ async function updateLocalImageAscii(image) {
   }
 }
 
-function downloadAsciiPng(image) {
+async function downloadAsciiPng(image) {
   if (typeof image.ascii !== 'string' || image.ascii.length === 0) return;
-
-  const lines = image.ascii.split('\n');
-  const padding = 24;
-  let fontSize = 16;
-
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    setStatus('Could not create PNG on this browser.', 'error');
-    return;
-  }
-
-  const measure = () => {
-    const font = `${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace`;
-    const lineHeight = Math.round(fontSize * 1.15);
-    ctx.font = font;
-    let textWidth = 0;
-    for (const line of lines) {
-      textWidth = Math.max(textWidth, ctx.measureText(line).width);
+  const baseName = image.name.replace(/\.[^.]+$/, '') || 'image';
+  setStatus('Creating PNG image…', 'info');
+  try {
+    const response = await fetch(`/api/images/${encodeURIComponent(image.id)}/ascii.png`);
+    if (!response.ok) {
+      let message = 'Could not create PNG image.';
+      try {
+        const body = await response.json();
+        if (body?.error) message = body.error;
+      } catch {
+        // Keep the default message.
+      }
+      throw new Error(message);
     }
-    return { font, lineHeight, textWidth };
-  };
-
-  let metrics = measure();
-  let height = Math.ceil(lines.length * metrics.lineHeight + padding * 2);
-  const maxCanvasHeight = 16000;
-  if (height > maxCanvasHeight) {
-    fontSize = Math.max(6, Math.floor((fontSize * maxCanvasHeight) / height));
-    metrics = measure();
-    height = Math.ceil(lines.length * metrics.lineHeight + padding * 2);
-  }
-
-  canvas.width = Math.ceil(metrics.textWidth + padding * 2);
-  canvas.height = height;
-
-  ctx.fillStyle = '#0d1220';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.font = metrics.font;
-  ctx.fillStyle = '#dfe7ff';
-  ctx.textBaseline = 'top';
-
-  lines.forEach((line, index) => {
-    ctx.fillText(line, padding, padding + index * metrics.lineHeight);
-  });
-
-  canvas.toBlob((blob) => {
-    if (!blob) {
-      setStatus('Could not create PNG.', 'error');
-      return;
-    }
+    const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    const baseName = image.name.replace(/\.[^.]+$/, '') || 'image';
     link.href = url;
     link.download = `${baseName}-ascii.png`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, 'image/png');
+    setStatus(`Created "${baseName}-ascii.png".`, 'success');
+  } catch (error) {
+    setStatus(error.message, 'error');
+  }
 }
 
 function createCard(image) {

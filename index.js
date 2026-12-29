@@ -59,34 +59,73 @@ function optionFlags(options) {
   return options.filter((name) => Object.hasOwn(ASCII_OPTIONS, name)).map((name) => ASCII_OPTIONS[name]);
 }
 
-async function generateAscii(filePath, format, options = []) {
+const CONVERTER_ENV = { ...process.env, TERM: 'xterm-256color' };
+
+function runConverter(args) {
+  return execFileAsync('./ascii-image-converter', args, {
+    cwd: EXEC_DIR,
+    timeout: 20000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 10 * 1024 * 1024,
+    // Grayscale conversion fails when the converter sees a dumb terminal.
+    env: CONVERTER_ENV,
+  });
+}
+
+async function withConverterInput(filePath, format, run) {
   let inputPath = filePath;
   let tempPng = null;
 
-  // The converter hangs on GIF input, so convert the first frame to PNG first.
-  if (format === 'GIF') {
+  // The converter hangs on GIF input and cannot decode every TIFF variant,
+  // so convert the first frame/page to PNG first.
+  if (format === 'GIF' || format === 'TIFF') {
     tempPng = path.join(os.tmpdir(), `img-to-ascii-${crypto.randomUUID()}.png`);
     await sharp(filePath, { page: 0 }).png().toFile(tempPng);
     inputPath = tempPng;
   }
 
   try {
-    const { stdout } = await execFileAsync(
-      './ascii-image-converter',
-      [...optionFlags(options), '-W', String(ASCII_WIDTH), inputPath],
-      {
-        cwd: EXEC_DIR,
-        timeout: 20000,
-        killSignal: 'SIGKILL',
-        maxBuffer: 10 * 1024 * 1024,
-        // Grayscale conversion fails when the converter sees a dumb terminal.
-        env: { ...process.env, TERM: 'xterm-256color' },
-      },
-    );
-    return stdout.replace(/\s+$/, '');
+    return await run(inputPath);
   } finally {
     if (tempPng) await fs.rm(tempPng, { force: true }).catch(() => {});
   }
+}
+
+async function generateAscii(filePath, format, options = []) {
+  return withConverterInput(filePath, format, async (inputPath) => {
+    const { stdout } = await runConverter([
+      ...optionFlags(options),
+      '-W',
+      String(ASCII_WIDTH),
+      inputPath,
+    ]);
+    return stdout.replace(/\s+$/, '');
+  });
+}
+
+async function generateAsciiPng(filePath, format, options = []) {
+  return withConverterInput(filePath, format, async (inputPath) => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'img-to-ascii-png-'));
+    try {
+      await runConverter([
+        ...optionFlags(options),
+        '-W',
+        String(ASCII_WIDTH),
+        inputPath,
+        '--only-save',
+        '-s',
+        tempDir,
+      ]);
+      const files = await fs.readdir(tempDir);
+      const pngName = files.find((name) => name.toLowerCase().endsWith('.png'));
+      if (!pngName) {
+        throw new Error('Converter did not create a PNG file.');
+      }
+      return await fs.readFile(path.join(tempDir, pngName));
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 }
 
 // Supported formats, keyed by extension. `ext` is the canonical extension.
@@ -389,6 +428,41 @@ function publicImage(image) {
 app.get('/api/images', (req, res) => {
   const owned = images.filter((image) => image.ownerId === req.userId);
   res.json({ viewerId: req.userId, images: owned.map(publicImage) });
+});
+
+app.get('/api/images/:id/ascii.png', async (req, res) => {
+  const image = images.find(
+    (entry) => entry.id === req.params.id && entry.ownerId === req.userId,
+  );
+  if (!image) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  const storedPath = image.url;
+  if (typeof storedPath !== 'string' || !storedPath.startsWith('/uploads/')) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+  const filePath = path.join(UPLOAD_DIR, path.basename(storedPath));
+  try {
+    await fs.access(filePath);
+  } catch {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  let png;
+  try {
+    png = await generateAsciiPng(filePath, image.format, image.options);
+  } catch (error) {
+    console.error(`PNG export failed for ${image.name}:`, error.message);
+    return res.status(500).json({ error: 'Could not create PNG image.' });
+  }
+
+  const baseName = image.name.replace(/\.[^.]+$/, '') || 'image';
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.type('image/png');
+  res.attachment(`${baseName}-ascii.png`);
+  res.send(png);
 });
 
 app.get('/api/images/:id/:variant', async (req, res) => {
